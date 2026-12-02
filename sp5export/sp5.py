@@ -53,7 +53,11 @@ class Sp5Error(Exception):
     """The folder cannot be imported (missing tables, unreadable mapping)."""
 
 
-PATTERN_LISTS = ("ignoreShifts", "ignoreGroups", "excludeGroups", "compensatoryRestAbsences", "ignoreAbsences")
+PATTERN_LISTS = ("ignoreShifts", "ignoreGroups", "excludeGroups", "compensatoryRestAbsences", "ignoreAbsences",
+                 "sickAbsences")
+# Without sickAbsences in the mapping: the usual codes and names of the sick-note type of SP5 (5LEAVT).
+SICK_CODES = ["K", "KR", "KS", "KH"]
+SICK_NAMES = ["Krank*", "krank*"]
 CATEGORIES = ("EARLY", "DAY", "LATE", "NIGHT")
 
 
@@ -165,6 +169,30 @@ def _first(rules: list[dict], value: str) -> dict | None:
 
 def _any(patterns: list[str], value: str) -> bool:
     return any(matches(p, value) for p in patterns)
+
+
+def _sections(text: str) -> list[tuple[int, int]]:
+    """The sections of a STARTEND of 5SPSHI ("HH:MM-HH:MM", several separated by ";" or blanks) in minutes of the day:
+    an end not after its start, and a section starting before the end of the one before, lie on the next day. Empty
+    when a section is not a time range."""
+    result: list[tuple[int, int]] = []
+    for part in (p for p in re.split(r"[;\s]+", text.replace(" - ", "-")) if p):
+        m = TIME_RANGE.match(part)
+        if not m:
+            return []
+        a, b = interval(m.group(1), m.group(2))
+        if result and a < result[-1][1]:
+            a, b = a + DAY, b + DAY
+        result.append((a, b))
+    return result
+
+
+def _without(spans: list[tuple[int, int]], covered: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The parts of the spans outside the covered ones."""
+    result = list(spans)
+    for c, e in covered:
+        result = [part for a, b in result for part in ((a, min(b, c)), (max(a, e), b)) if part[0] < part[1]]
+    return result
 
 
 def table_path(folder: Path, name: str) -> Path | None:
@@ -532,12 +560,25 @@ class _Import:
             }
         self.absence_by_sp5 = types
         codes = list(dict.fromkeys(t["code"] for t in types.values()))
-        return [next(t for t in types.values() if t["code"] == c) for c in codes]
+        result = [next(t for t in types.values() if t["code"] == c) for c in codes]
+        # Dispofold offers the type marked as sick note first when a sick note is entered in a plan cell; at most
+        # one type may carry the mark: the first that matches.
+        sick = self.mapping.get("sickAbsences")
+        names = {_text(t.get("SHORTNAME")): _text(t.get("NAME")) for t in self.table("5LEAVT")}
+        marked = next((t for t in result if _any(sick, t["code"])) if sick is not None else
+                      (t for t in result if _any(SICK_CODES, t["code"]) or _any(SICK_NAMES, names.get(t["code"], ""))),
+                      None)
+        if marked is None:
+            self.warn("Keine Abwesenheitsart als Krankmeldung erkannt ('sickAbsences' in der Zuordnung); in Dispofold "
+                      "unter Stammdaten, Abwesenheitsarten die Art für Krankmeldungen markieren")
+        else:
+            marked["sick"] = True
+        return result
 
     def absences(self) -> list[dict]:
         types = self.absence_by_sp5
         seen, result, double = set(), [], 0
-        for a in self.table("5ABSEN"):
+        for a in self._actual("5ABSEN"):
             person, kind, day = self.person_by_sp5.get(a.get("EMPLOYEEID")), types.get(a.get("LEAVETYPID")), \
                 _date(a.get("DATE"))
             if person is None or kind is None or day is None or not self.first <= day <= self.last:
@@ -586,7 +627,7 @@ class _Import:
                 people: dict[int, dict] | None = None) -> set[tuple[str, date]]:
         """(person id, date) of full-day absences of exported types in [start, end]."""
         result, people = set(), self.person_by_sp5 if people is None else people
-        for a in self.table("5ABSEN"):
+        for a in self._actual("5ABSEN"):
             person, kind, d = people.get(a.get("EMPLOYEEID")), \
                 self.absence_by_sp5.get(a.get("LEAVETYPID")), _date(a.get("DATE"))
             if person and kind and d and start <= d <= end and not a.get("INTERVAL") \
@@ -737,7 +778,9 @@ class _Import:
         def day_type(d: date) -> str:
             return "HOL" if d.isoformat() in holiday_dates else WEEKDAY_CODES[d.weekday()]
 
-        for pid, d, s in self.duties(self.history_start, end, everyone, quiet=True, rejected=self.rejected):
+        pieces: dict = {}
+        for pid, d, s in self.duties(self.history_start, end, everyone, quiet=True, rejected=self.rejected,
+                                     pieces=pieces):
             if pid not in exported:
                 self.left_out_shifts[s["id"]] += 1
                 if pid in self.excluded_people:
@@ -745,7 +788,9 @@ class _Import:
                     continue
                 outside[(s["areaId"], day_type(d))] += 1
             counted[(s["areaId"], day_type(d))] += 1
-            by_day[(s["areaId"], d)].append(interval(s["start"], s["end"]))
+            # each duty of the day with its own minutes in its area (a special duty next to the planned one)
+            for shift, spans in pieces[(pid, d)]:
+                by_day[(shift["areaId"], d)].extend(spans)
         rules, months = [], self.history_months
         codes = [*WEEKDAY_CODES, "HOL"]
         for area in (a["id"] for a in self.mapping["areas"]):
@@ -874,47 +919,57 @@ class _Import:
 
     def duties(self, start: date, end: date, people: dict[int, dict] | None = None,
                quiet: bool = False, lost: dict | None = None,
-               rejected: list | None = None) -> list[tuple[str, date, dict]]:
-        """(person id, date, shift) from 5MASHI and 5SPSHI in [start, end], in-scope only. `people` replaces the
-        exported people (SP5 id -> person); `quiet` leaves out the warnings (a second pass over the same days);
-        `lost` receives (person id, date) -> SP5 shift id of the duties left out because their shift is in
-        `without_area` (not those of absent days or of days with a duty that is taken). `rejected` receives
-        (person id, SP5 shift id, what) for every row the warning about duties with a shift not mapped counts:
-        what is "unbekannte_schicht" (no shift of 5SHIFT), "abwesenheit" (a day of full-day absence),
-        "gezaehlt" (one row per day without a duty taken: for `without_area` exactly the duties of `lost`, else
-        the first row on a shift of `dropped_shifts`) or "anderer_eintrag" (any other row)."""
-        result, unknown, loose, first, rows_out = {}, 0, {}, {}, []
+               rejected: list | None = None, pieces: dict | None = None) -> list[tuple[str, date, dict]]:
+        """(person id, date, shift) from 5MASHI and 5SPSHI in [start, end], in-scope only: the duty of the day. Every
+        5SPSHI row with a shift is a duty of its own with its own times (STARTEND, all its sections) in the area of
+        its shift; next to them the day keeps its planned duty (the first row of 5MASHI and the cycles). Of several
+        the longest (by its own times) is the duty of the day, the first of equal ones. `pieces` receives
+        (person id, date) -> [(shift, [(start, end) in minutes of the day])] of all of them, each without the
+        minutes of the ones before it (5SPSHI before the planned duty): minutes worked at once count once, for the
+        special duty. `people` replaces the exported people (SP5 id -> person); `quiet` leaves out the warnings (a
+        second pass over the same days); `lost` receives (person id, date) -> SP5 shift id of the duties left out
+        because their shift is in `without_area` (not those of absent days or of days with a duty that is taken).
+        `rejected` receives (person id, SP5 shift id, what) for every row the warning about duties with a shift not
+        mapped counts: what is "unbekannte_schicht" (no shift of 5SHIFT), "abwesenheit" (a day of full-day
+        absence), "gezaehlt" (one row per day without a duty taken: for `without_area` exactly the duties of
+        `lost`, else the first row on a shift of `dropped_shifts`) or "anderer_eintrag" (any other row)."""
+        found, unknown, loose, first, rows_out = {}, 0, {}, {}, []
         people = self.person_by_sp5 if people is None else people
         warn = (lambda text: None) if quiet else self.warn
         special, rows = self._rows(start, end)
-        with_shift = [r for r in special if r.get("SHIFTID")]
-        replaced = {id(r) for r in with_shift}
-        other_type = sum(1 for r in with_shift if r.get("TYPE"))
-        if other_type:
-            warn(f"{other_type} Sonderdienste {start}..{end} (5SPSHI) mit TYPE ungleich 0 als Dienst übernommen")
+        with_shift = {id(r) for r in special if r.get("SHIFTID")}
         without_shift = len(special) - len(with_shift)
         if without_shift:
             warn(f"{without_shift} Sonderdienste {start}..{end} (5SPSHI) ohne Schicht nicht übernommen")
+        planned = set()
         for r in rows:
             d = _date(r.get("DATE"))
             person = people.get(r.get("EMPLOYEEID"))
             if d is None or person is None or not start <= d <= end:
                 continue
             shift = self.shift_by_sp5.get(r.get("SHIFTID"))
+            key = (person["id"], d)
             if shift is None:
                 unknown += 1
-                sid, key = r.get("SHIFTID"), (person["id"], d)
+                sid = r.get("SHIFTID")
                 rows_out.append((key, sid, id(r)))
-                # Not when an earlier row (a deviation) already took the day: that duty was replaced.
-                if sid in self.without_area and key not in result:
+                # Not when an earlier row already took the day.
+                if sid in self.without_area and key not in found:
                     loose.setdefault(key, sid)
-                if (sid in self.without_area or sid in self.dropped_shifts) and key not in result:
+                if (sid in self.without_area or sid in self.dropped_shifts) and key not in found:
                     first.setdefault((key, sid in self.without_area), id(r))
-                if id(r) in replaced:  # the deviation still replaces the planned duty of the day
-                    result.setdefault((person["id"], d), None)
                 continue
-            result.setdefault((person["id"], d), shift)
-        result = {k: s for k, s in result.items() if s is not None}
+            if id(r) in with_shift:
+                spans = _sections(_text(r.get("STARTEND"))) or [interval(shift["start"], shift["end"])]
+            elif key in planned:
+                continue
+            else:
+                planned.add(key)
+                spans = [interval(shift["start"], shift["end"])]
+            found.setdefault(key, []).append((shift, spans))
+        result = {}
+        for key, day in found.items():
+            result[key] = max(day, key=lambda p: sum(b - a for a, b in p[1]))[0]
         if unknown:
             warn(f"{unknown} Dienste {start}..{end} mit nicht zugeordneter Schicht ignoriert")
         # A full-day absence (5ABSEN) wins over a duty of the same day: SP5 shows both as a conflict, and the
@@ -932,16 +987,24 @@ class _Import:
         absent = absent_days & result.keys()
         if absent:
             warn(f"{len(absent)} Dienste {start}..{end} an Tagen mit ganztägiger Abwesenheit nicht übernommen")
+        if pieces is not None:
+            for key, day in found.items():
+                if key in absent:
+                    continue
+                covered: list[tuple[int, int]] = []
+                pieces[key] = []
+                for shift, spans in day:
+                    pieces[key].append((shift, _without(spans, covered)))
+                    covered += spans
         return [(pid, d, s) for (pid, d), s in sorted(result.items(), key=lambda x: (x[0][0], x[0][1]))
                 if (pid, d) not in absent]
 
     def _rows(self, start: date, end: date) -> tuple[list[dict], list[dict]]:
         """The 5SPSHI rows in [start, end], and the duty rows in their order of precedence: 5SPSHI rows with a
         shift, the actual plan 5MASHI (TYPE 1 is the target plan, left out), then the cycle duties of the range.
-        5SPSHI rows with a shift replace the duty of the day (sp5lib: _replaced_days, get_schedule), whatever
-        their TYPE; sp5lib counts them as work time, only its staffing count leaves TYPE != 0 out, and the
-        meaning of TYPE is not documented. Rows without a shift carry their own times and have no shift here."""
-        special = [r for r in self.table("5SPSHI") if self._in_range(r, start, end)]
+        Of 5SPSHI only the actual plan (see _actual). Rows without a shift carry their own times and have no shift
+        here."""
+        special = [r for r in self._actual("5SPSHI") if self._in_range(r, start, end)]
         rows = [r for r in special if r.get("SHIFTID")]
         rows += [r for r in self.table("5MASHI") if r.get("TYPE") != 1]
         rows += sp5calc.expand_cycle_assignments(
@@ -949,6 +1012,11 @@ class _Import:
             cycle_entries=self.table("5CYENT", optional=True),
             cycle_exceptions=self.table("5CYEXC", optional=True), von=start, bis=end)
         return special, rows
+
+    def _actual(self, name: str) -> list[dict]:
+        """The rows of the actual plan: SP5 keeps a row of the original plan (TYPE 1) next to the actual one (TYPE 0)
+        when an entry was changed later, for a sick note or a swap. Only the actual plan counts."""
+        return [r for r in self.table(name) if not r.get("TYPE")]
 
     @staticmethod
     def _in_range(row: dict, start: date, end: date) -> bool:
@@ -959,10 +1027,10 @@ class _Import:
         start = self.history_start
         counters = defaultdict(lambda: {"nights": 0, "weekends": set(), "holidays": 0, "unpopular": 0,
                                         "hours": 0.0, "earned": 0})
-        for pid, d, s in self.duties(start, self.first - timedelta(days=1)):
+        pieces: dict = {}
+        for pid, d, s in self.duties(start, self.first - timedelta(days=1), pieces=pieces):
             c = counters[(pid, d.isoformat()[:7])]
-            a, b = interval(s["start"], s["end"])
-            c["hours"] += (b - a) / 60
+            c["hours"] += sum(b - a for _, spans in pieces[(pid, d)] for a, b in spans) / 60
             c["nights"] += s["category"] == "NIGHT"
             c["unpopular"] += bool(s["unpopular"])
             c["holidays"] += d.isoformat() in holiday_dates

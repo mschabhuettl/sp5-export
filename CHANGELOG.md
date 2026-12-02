@@ -2,6 +2,17 @@
 
 ## Unveröffentlicht
 
+- **Istplan:** Abwesenheiten (`5ABSEN`) und Sonderdienste (`5SPSHI`) nur noch aus dem Istplan (`TYPE` 0). Die
+  Einträge des ursprünglichen Plans (`TYPE` 1) eines später geänderten Eintrags nahmen sonst Dienste weg oder
+  ersetzten sie. Die Warnung zu Sonderdiensten mit `TYPE` ungleich 0 entfällt.
+- **Sonderdienste mit eigenen Zeiten:** Jeder Sonderdienst zählt mit seinen eigenen Zeiten aus `STARTEND` (auch
+  geteilte Dienste mit `;`), nicht mehr als ganzer Dienst zu den Standardzeiten seiner Schicht, und ersetzt den
+  geplanten Dienst des Tages nicht mehr. Beide zählen ihre eigenen Minuten für die Stunden der Historie und den
+  Bedarf aus der Historie; der längste ist der Dienst des Tages ([README](README.md#was-übernommen-wird)).
+- **Krankmeldung:** Die Abwesenheitsart für Krankmeldungen ist im Datensatz markiert (`sick`), damit Dispofold sie
+  beim Eintragen einer Abwesenheit im Dienstplan vorschlägt: die erste Art mit dem Kürzel `K`, `KR`, `KS`, `KH` oder
+  einem Namen, der mit „Krank“ beginnt, oder aus dem neuen Schlüssel `sickAbsences` der Zuordnung. Ohne eine solche
+  Art warnt der Export.
 - **Angewendete Korrekturen im Datensatz:** Der Datensatz hält im Abschnitt `appliedCorrections` fest, welche
   Einträge der Korrekturdatei angewendet wurden (Format der Korrekturdatei, Version 2, ohne `note`; ohne
   `--corrections` leer). Dispofold ab 0.15.0 exportiert damit eine vollständige Korrekturdatei, die

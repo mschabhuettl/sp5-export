@@ -227,6 +227,13 @@ def write_sp5_folder(dataset: dict, mixes: dict, folder: str | Path, special_dem
                 db.add("5MASHI", EMPLOYEEID=emp_ids[p["id"]], SHIFTID=fallback, DATE=d.isoformat(), WORKPLACID=0,
                        TYPE=1)
                 break
+    # The original plan of changed absences and special duties (TYPE 1) neither: on days with a duty, where a
+    # full-day absence or a special duty of the actual plan would replace it.
+    for d in period["previousDuties"][:3]:
+        db.add("5ABSEN", EMPLOYEEID=emp_ids[d["personId"]], DATE=d["date"], LEAVETYPID=next(iter(leave_ids.values())),
+               TYPE=1, INTERVAL=0)
+        db.add("5SPSHI", EMPLOYEEID=emp_ids[d["personId"]], SHIFTID=fallback, DATE=d["date"], NAME="", SHORTNAME="",
+               STARTEND="10:00-12:00", DURATION=2.0, TYPE=1, WORKPLACID=0)
     db.add("5HOLID", DATE=(first_day - timedelta(days=1)).isoformat(), NAME="Halber Feiertag", INTERVAL=1)
 
     area_of = {s["id"]: s["areaId"] for s in dataset["shifts"]}

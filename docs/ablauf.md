@@ -68,6 +68,8 @@ gekürzt und mit den erfundenen Kürzeln des Beispiels:
 - `groups`: SP5-Gruppennamen (Muster) zu Bereichen, also die Qualifikation. `ignoreGroups`: Gruppen ohne Bedeutung
   dafür. `excludeGroups`: wer in einer dieser Gruppen ist, wird nicht übernommen.
 - `compensatoryRestAbsences`, `ignoreAbsences`: Abwesenheitsarten, die Ersatzruhe sind oder wegfallen.
+- `sickAbsences`: die Abwesenheitsart für Krankmeldungen, wenn sie weder das Kürzel `K`, `KR`, `KS` oder `KH` hat
+  noch einen Namen, der mit „Krank“ beginnt.
 
 Alle Schlüssel und Muster stehen im README unter Zuordnungsdatei. Die Zuordnung wird vor dem Lesen des SP5-Ordners
 ganz geprüft; Fehler nennen Liste und Eintragsnummer.

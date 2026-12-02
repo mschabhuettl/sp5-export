@@ -544,6 +544,7 @@ Bei Listen von Regeln gilt die **erste passende** Regel. Spezielle Regeln daher 
 | `excludeGroups` | Liste von Mustern | Wer in einer dieser Gruppen ist, wird **nicht** übernommen, auch wenn andere Gruppen Bereiche geben (Ehrenamt, Servicetelefon, Verwaltung). Ihr Bedarf fällt ebenfalls weg. |
 | `compensatoryRestAbsences` | Liste von Mustern | Abwesenheitskürzel (`5LEAVT.SHORTNAME`), die Ersatzruhe sind. |
 | `ignoreAbsences` | Liste von Mustern | Abwesenheitsarten, die nicht übernommen werden. |
+| `sickAbsences` | Liste von Mustern | Abwesenheitskürzel, deren erste übernommene Art in Dispofold die Art für Krankmeldungen ist (`sick`). Ohne den Schlüssel die übliche: Kürzel `K`, `KR`, `KS`, `KH` oder ein Name, der mit „Krank“ beginnt. Erkennt der Export keine, warnt er. |
 | `ignoreShiftsAsAbsence` | true oder false | Dienste auf `ignoreShifts`-Schichten in den Planungsmonaten als Abwesenheit `EXT` übernehmen. Standard `true`. |
 
 Die Zuordnung wird vor dem Lesen des SP5-Ordners vollständig geprüft. Fehlende Pflichtschlüssel, unbekannte
@@ -583,8 +584,14 @@ Untergruppen (`5GROUP.SUPERID`) ohne eigene Regel erben die Regel der nächsten 
   in Zeitfenster umgerechnet, Feiertage als `HOL`, Sonderbedarf und abweichende Tage als Regeln mit Datum.
 - **Feiertage** aus `5HOLID` (nur ganztägige); fehlen sie, die österreichischen gesetzlichen Feiertage.
 - **Vormonatsdienste** der letzten 7 Tage und **Historie** der Monate vor dem ersten Planungsmonat (Standard 12, `--history-months`) aus `5SPSHI`, `5MASHI`
-  (Istplan) und den Dienstzyklen. Ein Sonderdienst (`5SPSHI`) mit Schicht ersetzt den Dienst des Tages, gleich
-  welcher `TYPE` und auch dann, wenn seine Schicht nicht übernommen wird (wie in sp5lib; die Bedeutung von `TYPE` ist nicht dokumentiert, daher eine Warnung). An Tagen
+  (Istplan) und den Dienstzyklen. Von `5MASHI`, `5SPSHI` und `5ABSEN` zählt nur der Istplan: `TYPE` 1 ist der
+  ursprüngliche Plan eines später geänderten Eintrags (Krankmeldung, Tausch). Jeder Sonderdienst (`5SPSHI`) mit
+  Schicht ist ein Dienst mit seinen eigenen Zeiten aus `STARTEND` (alle Abschnitte, getrennt durch `;` oder
+  Leerzeichen; ein Ende nicht nach dem Anfang liegt am nächsten Tag) im Bereich seiner Schicht; `DURATION` wird
+  nicht gelesen. Der geplante Dienst des Tages (`5MASHI` oder Zyklus) bleibt daneben erhalten. Jeder zählt seine
+  eigenen Minuten für die Stunden der Person und die Besetzung seines Bereichs im Bedarf aus der Historie;
+  gleichzeitige Minuten zählen einmal, beim Sonderdienst. Der Datensatz kennt einen Dienst je Person und Tag: der
+  längste ist der Dienst des Tages (Vormonatsdienst, Nächte, Wochenenden, Feiertage, Bereiche aus der Historie). An Tagen
   mit ganztägiger Abwesenheit (`5ABSEN`, `INTERVAL` 0) gilt kein Dienst; SP5 zeigt beides als Konflikt, der
   Datensatz kennt keine Abwesenheiten außerhalb des Planungsmonats. Historieneinträge (je Person und Monat, in dem sie beschäftigt war, auch ohne Dienst mit 0 Stunden, oder mit Diensten oder Ersatzruhe) haben `source` `import`;
   `compRestUsed` zählt ganztägige Ersatzruhe-Abwesenheiten, `compRestEarned` die Feiertagsdienste, die nicht auf

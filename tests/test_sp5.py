@@ -544,6 +544,20 @@ def test_absence_switches_follow_the_sp5_leave_type(folder, tmp_path):
     assert [types[c] for c in kinds] == [(True, False), (True, True), (True, True), (False, False), (False, False)]
 
 
+def test_the_sick_note_type_is_marked(folder, tmp_path):
+    result, warnings, _ = export(folder, MONTH, MAPPING, tmp_path / "default.json")
+    assert [t["code"] for t in result["absenceTypes"] if t.get("sick")] == ["K"]
+    assert not any("Krankmeldung" in w for w in warnings)
+    mapping = copy.deepcopy(load_mapping(MAPPING))
+    mapping["sickAbsences"] = ["KUR"]
+    result, _, _ = export(folder, MONTH, mapping, tmp_path / "mapped.json")
+    assert [t["code"] for t in result["absenceTypes"] if t.get("sick")] == ["KUR"]
+    mapping["sickAbsences"] = []
+    result, warnings, _ = export(folder, MONTH, mapping, tmp_path / "none.json")
+    assert not any(t.get("sick") for t in result["absenceTypes"])
+    assert any(w.startswith("Keine Abwesenheitsart als Krankmeldung erkannt") for w in warnings)
+
+
 def test_full_day_absence_wins_over_a_duty(source, folder, tmp_path):
     sp5 = _Sp5Copy(folder, tmp_path)
     leave = {r["SHORTNAME"]: r["ID"] for r in sp5.rows("5LEAVT")}
@@ -558,23 +572,42 @@ def test_full_day_absence_wins_over_a_duty(source, folder, tmp_path):
     assert any(w.startswith("1 Dienste 2026-12-25..2026-12-31 an Tagen mit ganztägiger Abwesenheit") for w in warnings)
 
 
-def test_special_duties_of_every_type_replace_the_duty(source, folder, tmp_path):
+def test_special_duties_of_the_actual_plan_replace_the_duty(source, folder, tmp_path):
     sp5 = _Sp5Copy(folder, tmp_path)
     shifts = {r["SHORTNAME"]: r["ID"] for r in sp5.rows("5SHIFT")}
     eid, day, planned = _duty_person(source, 0)
     other, other_day, _ = next(d for d in (_duty_person(source, i) for i in range(1, 50)) if d[0] != eid)
-    assert _codes(source[0])[planned] != "R1"
+    third, third_day, third_planned = next(d for d in (_duty_person(source, i) for i in range(1, 50))
+                                           if d[0] not in (eid, other))
+    assert "R1" not in (_codes(source[0])[planned], _codes(source[0])[third_planned])
     sp5.add("5SPSHI", EMPLOYEEID=eid, SHIFTID=shifts["R1"], DATE=day, NAME="", SHORTNAME="", STARTEND="",
-            DURATION=8.0, TYPE=1, WORKPLACID=0)
+            DURATION=8.0, TYPE=0, WORKPLACID=0)
     sp5.add("5SPSHI", EMPLOYEEID=other, SHIFTID=0, DATE=other_day, NAME="Schulung", SHORTNAME="SCH",
             STARTEND="08:00-12:00", DURATION=4.0, TYPE=0, WORKPLACID=0)
+    # the original plan of a changed entry (TYPE 1) is no duty
+    sp5.add("5SPSHI", EMPLOYEEID=third, SHIFTID=shifts["R1"], DATE=third_day, NAME="", SHORTNAME="", STARTEND="",
+            DURATION=8.0, TYPE=1, WORKPLACID=0)
     result, warnings, _ = export(sp5.dir, MONTH, MAPPING, tmp_path / "dataset.json")
     codes = _codes(result)
     previous = {(d["personId"], d["date"]): codes[d["shiftId"]] for d in result["periods"][0]["previousDuties"]}
     assert previous[(f"E{eid}", day)] == "R1"
     assert (f"E{other}", other_day) in previous  # a special duty without a shift leaves the duty
-    assert "1 Sonderdienste 2026-12-25..2026-12-31 (5SPSHI) mit TYPE ungleich 0 als Dienst übernommen" in warnings
+    assert previous[(f"E{third}", third_day)] == _codes(source[0])[third_planned]
+    assert not any("TYPE" in w for w in warnings)
     assert "1 Sonderdienste 2026-12-25..2026-12-31 (5SPSHI) ohne Schicht nicht übernommen" in warnings
+
+
+def test_absences_of_the_original_plan_are_left_out(source, folder, tmp_path):
+    sp5 = _Sp5Copy(folder, tmp_path)
+    leave = {r["SHORTNAME"]: r["ID"] for r in sp5.rows("5LEAVT")}
+    eid, day, _ = _duty_person(source, 0)
+    _, before, _ = export(sp5.dir, MONTH, MAPPING, tmp_path / "before.json")
+    # an absence changed later (a sick note over a planned vacation) stays as original plan (TYPE 1)
+    sp5.add("5ABSEN", EMPLOYEEID=eid, DATE=day, LEAVETYPID=leave["K"], TYPE=1, INTERVAL=0)
+    result, warnings, _ = export(sp5.dir, MONTH, MAPPING, tmp_path / "dataset.json")
+    previous = {(d["personId"], d["date"]) for d in result["periods"][0]["previousDuties"]}
+    assert (f"E{eid}", day) in previous
+    assert warnings == before
 
 
 def test_history_is_imported_actual_values(source, folder, tmp_path):
@@ -593,14 +626,14 @@ def test_history_is_imported_actual_values(source, folder, tmp_path):
     assert used.pop(f"E{eid}") == 1 and set(used.values()) == {0}
 
 
-def test_deviation_to_an_unexported_shift_replaces_the_duty(source, folder, tmp_path):
+def test_a_special_duty_on_an_unexported_shift_leaves_the_planned_duty(source, folder, tmp_path):
     sp5 = _Sp5Copy(folder, tmp_path)
     shifts = {r["SHORTNAME"]: r["ID"] for r in sp5.rows("5SHIFT")}
     eid, day, _ = _duty_person(source, 0)
     sp5.add("5SPSHI", EMPLOYEEID=eid, SHIFTID=shifts["X2"], DATE=day, NAME="", SHORTNAME="", STARTEND="",
             DURATION=8.0, TYPE=0, WORKPLACID=0)  # X2 is in ignoreShifts
     result, _, _ = export(sp5.dir, MONTH, MAPPING, tmp_path / "dataset.json")
-    assert (f"E{eid}", day) not in {(d["personId"], d["date"]) for d in result["periods"][0]["previousDuties"]}
+    assert (f"E{eid}", day) in {(d["personId"], d["date"]) for d in result["periods"][0]["previousDuties"]}
 
 
 def test_holiday_duties_on_a_sunday_earn_no_compensatory_rest(source, folder, tmp_path):
@@ -1140,17 +1173,54 @@ def test_demand_from_sp5_has_no_history_max(folder, tmp_path):
     assert all(r["max"] is None for r in result["demand"] if r["areaId"] == "HX")
 
 
-def test_replaced_duty_on_a_shift_without_area_is_not_reported(folder, tmp_path):
+def test_a_duty_on_a_shift_without_area_next_to_a_special_duty_not_taken_is_reported(folder, tmp_path):
     hx = _HistoryArea(folder, tmp_path)
     hx.mapping["shifts"][0]["match"] = "H[1-4]"
     hx.mapping["ignoreShifts"].append("H6")
     hx.update("5SHIFT", hx.shift["H5"], HIDE=1)
     hx.duty(9201, "H1", DECEMBER)
     hx.duty(9202, "H6", DECEMBER[:2])  # planned, ignored
-    hx.add("5SPSHI", EMPLOYEEID=9202, SHIFTID=hx.shift["H5"], DATE=DECEMBER[0].isoformat(), TYPE=0)  # replaces day 1
+    # a special duty on a hidden shift not taken: the planned duty of day 1 stays and is reported
+    hx.add("5SPSHI", EMPLOYEEID=9202, SHIFTID=hx.shift["H5"], DATE=DECEMBER[0].isoformat(), TYPE=0)
     _, warnings, _ = hx.export("dataset.json", "--hidden-shifts-months", "0")
-    assert "Schicht 'H6' ignoriert: 1 Dienste, 8.0 Stunden in den 1 Monaten davor" in warnings
-    assert "Schichten ohne Bereich: 1 Schichten, 1 Dienste, 8.0 Stunden in den 1 Monaten davor" in warnings
+    assert "Schicht 'H6' ignoriert: 2 Dienste, 16.0 Stunden in den 1 Monaten davor" in warnings
+    assert "Schichten ohne Bereich: 1 Schichten, 2 Dienste, 16.0 Stunden in den 1 Monaten davor" in warnings
+
+
+def _special(hx, eid, code, day, times, duration=12.0):
+    hx.add("5SPSHI", EMPLOYEEID=eid, SHIFTID=hx.shift[code], DATE=day.isoformat(), NAME="", SHORTNAME="",
+           STARTEND=times, DURATION=duration, TYPE=0, WORKPLACID=0)
+
+
+def test_special_duties_count_their_own_times(folder, tmp_path):
+    hx = _HistoryArea(folder, tmp_path)
+    day = DECEMBER[27]  # in the history and in the days before the planning month
+    # DURATION is 12 h everywhere and wrong: the times come from STARTEND
+    _special(hx, 9201, "H1", day, "12:00-18:00;20:00-22:00")  # a split duty, the duty of the day
+    _special(hx, 9202, "H1", day, "07:00-15:30")  # the whole duty of the day with changed times
+    hx.duty(9203, "H2", [day])  # 07:00-15:00 planned, and an extension 14:00-17:00 on another shift
+    _special(hx, 9203, "H6", day, "14:00-17:00")
+    _special(hx, 9204, "H2", day, "07:00-11:00")  # two special duties, the longer one is the duty of the day
+    _special(hx, 9204, "H1", day, "11:00-19:00")
+    _special(hx, 9205, "H5", day, "20:00-00:00")  # over midnight
+    _special(hx, 9206, "H3", day, "20:00-02:00;03:00-05:00")  # split over midnight
+    result, _, _ = hx.export("dataset.json")
+    hours = {h["personId"]: h["hours"] for h in result["history"] if h["month"] == "2026-12"}
+    assert [hours[f"E{eid}"] for eid in range(9201, 9207)] == [8.0, 8.5, 10.0, 12.0, 4.0, 8.0]
+    codes = _codes(result)
+    previous = {d["personId"]: codes[d["shiftId"]] for d in result["periods"][0]["previousDuties"]
+                if d["date"] == day.isoformat()}
+    assert [previous[f"E{eid}"] for eid in range(9201, 9207)] == ["H1", "H1", "H2", "H1", "H5", "H3"]
+
+
+def test_demand_from_history_counts_the_minutes_of_special_duties(folder, tmp_path):
+    hx = _HistoryArea(folder, tmp_path)
+    for day in DECEMBER:
+        _special(hx, 9201, "H1", day, "12:00-18:00;20:00-22:00")  # a split duty
+        hx.duty(9203, "H1", [day])  # 07:00-19:00, inside it 10:00-12:00 on another shift: counted once
+        _special(hx, 9203, "H6", day, "10:00-12:00")
+    result, _, _ = hx.export("dataset.json")
+    assert [_on_duty(result, "HX", "MON", h * 60) for h in (8, 11, 13, 19, 21, 23)] == [1, 1, 2, 0, 1, 0]
 
 
 def _ignored_in_january(folder, tmp_path):

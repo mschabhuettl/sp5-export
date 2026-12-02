@@ -108,6 +108,7 @@ leer sein. Felder, die im Beispiel `null` sind, dürfen fehlen.
 | absenceType | `reducesTarget` | „senkt das Soll": an Werktagen (Montag bis Freitag, kein Feiertag) sinkt das Soll um Wochenstunden / 5 |
 | absenceType | `chargesAccount` | „belastet das Stundenkonto": die Stunden, um die das Soll sinkt, gehen vom Stundenkonto ab |
 | absenceType | `compensatoryRest` | die Art ist Ersatzruhe und senkt die offenen Ersatzruhetage |
+| absenceType | `sick` | optional: die Art für Krankmeldungen, die Dispofold beim Eintragen einer Abwesenheit im Dienstplan vorschlägt; höchstens eine Art |
 | person | `weeklyHours` | Wochenstunden laut Vertrag, größer als 0 |
 | person | `areaIds` | Bereiche, in denen die Person eingesetzt werden darf |
 | person | `hoursAccount` | Stundenkonto aus Vormonaten (positiv: Plusstunden) |
