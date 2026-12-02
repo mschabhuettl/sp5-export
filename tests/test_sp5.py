@@ -626,12 +626,12 @@ def test_history_is_imported_actual_values(source, folder, tmp_path):
     assert used.pop(f"E{eid}") == 1 and set(used.values()) == {0}
 
 
-def test_a_special_duty_on_an_unexported_shift_leaves_the_planned_duty(source, folder, tmp_path):
+def test_a_special_duty_on_an_unexported_shift_keeps_the_rest_of_the_planned_duty(source, folder, tmp_path):
     sp5 = _Sp5Copy(folder, tmp_path)
     shifts = {r["SHORTNAME"]: r["ID"] for r in sp5.rows("5SHIFT")}
     eid, day, _ = _duty_person(source, 0)
     sp5.add("5SPSHI", EMPLOYEEID=eid, SHIFTID=shifts["X2"], DATE=day, NAME="", SHORTNAME="", STARTEND="",
-            DURATION=8.0, TYPE=0, WORKPLACID=0)  # X2 is in ignoreShifts
+            DURATION=8.0, TYPE=0, WORKPLACID=0)  # X2 (06:00-14:00) is in ignoreShifts: the rest of the duty stays
     result, _, _ = export(sp5.dir, MONTH, MAPPING, tmp_path / "dataset.json")
     assert (f"E{eid}", day) in {(d["personId"], d["date"]) for d in result["periods"][0]["previousDuties"]}
 
@@ -1221,6 +1221,40 @@ def test_demand_from_history_counts_the_minutes_of_special_duties(folder, tmp_pa
         _special(hx, 9203, "H6", day, "10:00-12:00")
     result, _, _ = hx.export("dataset.json")
     assert [_on_duty(result, "HX", "MON", h * 60) for h in (8, 11, 13, 19, 21, 23)] == [1, 1, 2, 0, 1, 0]
+
+
+def test_a_special_duty_on_a_shift_not_taken_takes_its_minutes_from_the_planned_duty(folder, tmp_path):
+    hx = _HistoryArea(folder, tmp_path)
+    hx.mapping["shifts"][0]["match"] = "H[1-5]"
+    hx.mapping["ignoreShifts"].append("H6")
+    day = DECEMBER[27]
+    for eid in range(9201, 9205):
+        hx.duty(eid, "H1", [day])  # 07:00-19:00 planned
+    _special(hx, 9201, "H6", day, "07:00-19:00")  # covers the whole duty: no duty that day
+    _special(hx, 9202, "H6", day, "07:00-13:00")  # covers half: the other half counts
+    _special(hx, 9203, "H6", day, "19:00-23:00")  # next to it: the whole duty counts
+    _special(hx, 9204, "H6", day, "")  # without times: those of H6 (06:00-14:00), 5 hours left
+    result, _, _ = hx.export("dataset.json")
+    hours = {h["personId"]: h["hours"] for h in result["history"] if h["month"] == "2026-12"}
+    assert [hours[f"E{eid}"] for eid in range(9201, 9205)] == [0.0, 6.0, 12.0, 5.0]
+    previous = {d["personId"] for d in result["periods"][0]["previousDuties"]
+                if d["date"] == day.isoformat() and d["personId"].startswith("E92")}
+    assert previous == {"E9202", "E9203", "E9204"}
+
+
+def test_demand_from_history_leaves_out_the_minutes_of_a_special_duty_on_a_shift_not_taken(folder, tmp_path):
+    hx = _HistoryArea(folder, tmp_path)
+    hx.mapping["shifts"][0]["match"] = "H[1-5]"
+    hx.mapping["ignoreShifts"].append("H6")
+    for day in DECEMBER:
+        hx.duty(9201, "H1", [day])  # 07:00-19:00, covered whole
+        _special(hx, 9201, "H6", day, "07:00-19:00")
+        hx.duty(9202, "H1", [day])  # covered 07:00-13:00
+        _special(hx, 9202, "H6", day, "07:00-13:00")
+        hx.duty(9203, "H1", [day])  # the special duty next to it counts nowhere
+        _special(hx, 9203, "H6", day, "19:00-23:00")
+    result, _, _ = hx.export("dataset.json")
+    assert [_on_duty(result, "HX", "MON", h * 60) for h in (8, 14, 21)] == [1, 2, 0]
 
 
 def _ignored_in_january(folder, tmp_path):

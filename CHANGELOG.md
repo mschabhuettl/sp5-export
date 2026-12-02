@@ -9,6 +9,10 @@
   geteilte Dienste mit `;`), nicht mehr als ganzer Dienst zu den Standardzeiten seiner Schicht, und ersetzt den
   geplanten Dienst des Tages nicht mehr. Beide zählen ihre eigenen Minuten für die Stunden der Historie und den
   Bedarf aus der Historie; der längste ist der Dienst des Tages ([README](README.md#was-übernommen-wird)).
+- **Sonderdienste auf nicht übernommenen Schichten:** Ein Sonderdienst auf einer Schicht, die nicht übernommen wird
+  (etwa eine Schulung), nimmt seine Zeiten dem geplanten Dienst weg. Der geplante Dienst zählt nur die Minuten
+  daneben; deckt der Sonderdienst ihn ganz ab, gilt an dem Tag kein Dienst. Bisher blieb der geplante Dienst ganz
+  stehen.
 - **Krankmeldung:** Die Abwesenheitsart für Krankmeldungen ist im Datensatz markiert (`sick`), damit Dispofold sie
   beim Eintragen einer Abwesenheit im Dienstplan vorschlägt: die erste Art mit dem Kürzel `K`, `KR`, `KS`, `KH` oder
   einem Namen, der mit „Krank“ beginnt, oder aus dem neuen Schlüssel `sickAbsences` der Zuordnung. Ohne eine solche

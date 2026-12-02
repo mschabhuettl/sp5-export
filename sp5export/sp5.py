@@ -307,6 +307,8 @@ class _Import:
         self.without_area: dict[int, tuple[str, str, float]] = {}  # SP5 id -> (short, why, hours of a duty)
         # The other shifts that are not taken: hidden, without times, longer than 12 hours (same tuples).
         self.dropped_shifts: dict[int, tuple[str, str, float]] = {}
+        # The times of every shift with times (the most common ones): for special duties on a shift not taken.
+        self.shift_times: dict[int, tuple[int, int]] = {}
 
         def times_of(r: dict) -> Counter:
             times = Counter()
@@ -326,6 +328,8 @@ class _Import:
         in_use, use = self._hidden_in_use(hidden)
         for r in self.table("5SHIFT", required=True):
             sp5_id, short = r.get("ID"), _text(r.get("SHORTNAME"))
+            if times_of(r):
+                self.shift_times[sp5_id] = interval(*times_of(r).most_common(1)[0][0])
             if r.get("HIDE") and sp5_id not in in_use:
                 self.dropped_shifts[sp5_id] = (short, "ausgeblendet", hours_of(times_of(r)))
                 continue
@@ -923,7 +927,10 @@ class _Import:
         """(person id, date, shift) from 5MASHI and 5SPSHI in [start, end], in-scope only: the duty of the day. Every
         5SPSHI row with a shift is a duty of its own with its own times (STARTEND, all its sections) in the area of
         its shift; next to them the day keeps its planned duty (the first row of 5MASHI and the cycles). Of several
-        the longest (by its own times) is the duty of the day, the first of equal ones. `pieces` receives
+        the longest (by its own times) is the duty of the day, the first of equal ones. A 5SPSHI row on a shift not
+        taken (`without_area`, `dropped_shifts`) takes its own times (STARTEND, else those of its shift) from the
+        planned duty: those minutes count nowhere, the planned duty keeps the rest, and without a rest it is no duty of
+        the day. `pieces` receives
         (person id, date) -> [(shift, [(start, end) in minutes of the day])] of all of them, each without the
         minutes of the ones before it (5SPSHI before the planned duty): minutes worked at once count once, for the
         special duty. `people` replaces the exported people (SP5 id -> person); `quiet` leaves out the warnings (a
@@ -941,7 +948,7 @@ class _Import:
         without_shift = len(special) - len(with_shift)
         if without_shift:
             warn(f"{without_shift} Sonderdienste {start}..{end} (5SPSHI) ohne Schicht nicht übernommen")
-        planned = set()
+        planned, blocked = set(), {}
         for r in rows:
             d = _date(r.get("DATE"))
             person = people.get(r.get("EMPLOYEEID"))
@@ -952,6 +959,10 @@ class _Import:
             if shift is None:
                 unknown += 1
                 sid = r.get("SHIFTID")
+                if id(r) in with_shift and (sid in self.without_area or sid in self.dropped_shifts):
+                    own = _sections(_text(r.get("STARTEND")))
+                    blocked.setdefault(key, []).extend(
+                        own or ([self.shift_times[sid]] if sid in self.shift_times else []))
                 rows_out.append((key, sid, id(r)))
                 # Not when an earlier row already took the day.
                 if sid in self.without_area and key not in found:
@@ -965,7 +976,9 @@ class _Import:
                 continue
             else:
                 planned.add(key)
-                spans = [interval(shift["start"], shift["end"])]
+                spans = _without([interval(shift["start"], shift["end"])], blocked.get(key, []))
+                if not spans:
+                    continue
             found.setdefault(key, []).append((shift, spans))
         result = {}
         for key, day in found.items():

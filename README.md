@@ -590,7 +590,10 @@ Untergruppen (`5GROUP.SUPERID`) ohne eigene Regel erben die Regel der nächsten 
   Leerzeichen; ein Ende nicht nach dem Anfang liegt am nächsten Tag) im Bereich seiner Schicht; `DURATION` wird
   nicht gelesen. Der geplante Dienst des Tages (`5MASHI` oder Zyklus) bleibt daneben erhalten. Jeder zählt seine
   eigenen Minuten für die Stunden der Person und die Besetzung seines Bereichs im Bedarf aus der Historie;
-  gleichzeitige Minuten zählen einmal, beim Sonderdienst. Der Datensatz kennt einen Dienst je Person und Tag: der
+  gleichzeitige Minuten zählen einmal, beim Sonderdienst. Ein Sonderdienst auf einer Schicht, die nicht übernommen
+  wird (ohne Bereich, `ignoreShifts`, ausgeblendet, ohne Dienstzeit, zu lang), nimmt seine Zeiten (`STARTEND`, sonst
+  die seiner Schicht) dem geplanten Dienst weg: diese Minuten zählen nirgends, der geplante Dienst zählt nur den Rest,
+  und ohne Rest ist er kein Dienst des Tages. Der Datensatz kennt einen Dienst je Person und Tag: der
   längste ist der Dienst des Tages (Vormonatsdienst, Nächte, Wochenenden, Feiertage, Bereiche aus der Historie). An Tagen
   mit ganztägiger Abwesenheit (`5ABSEN`, `INTERVAL` 0) gilt kein Dienst; SP5 zeigt beides als Konflikt, der
   Datensatz kennt keine Abwesenheiten außerhalb des Planungsmonats. Historieneinträge (je Person und Monat, in dem sie beschäftigt war, auch ohne Dienst mit 0 Stunden, oder mit Diensten oder Ersatzruhe) haben `source` `import`;
